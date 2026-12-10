@@ -200,10 +200,19 @@ jobs:
         run: |
           REGISTRY="${{ steps.login-ecr.outputs.registry }}"
           SHA="${{ steps.vars.outputs.short_sha }}"
-          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}|g" taskdef.json
-          sed -i "s|<TASK_ROLE_ARN>|${{ secrets.ECS_TASK_ROLE_ARN }}|g" taskdef.json
-          sed -i "s|<DB_PASSWORD_PARAMETER_ARN>|${{ secrets.DB_PASSWORD_PARAMETER_ARN }}|g" taskdef.json
-          sed -i "s|<API_KEY_PARAMETER_ARN>|${{ secrets.API_KEY_PARAMETER_ARN }}|g" taskdef.json
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          TASK_EXEC_ROLE="${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}"
+          TASK_EXEC_ROLE="${TASK_EXEC_ROLE:-arn:aws:iam::${AWS_ACCOUNT_ID}:role/enterprise-dev-ecs-task-exec-role}"
+          TASK_ROLE="${{ secrets.ECS_TASK_ROLE_ARN }}"
+          TASK_ROLE="${TASK_ROLE:-arn:aws:iam::${AWS_ACCOUNT_ID}:role/enterprise-dev-ecs-task-role}"
+          API_KEY_ARN="${{ secrets.API_KEY_PARAMETER_ARN }}"
+          API_KEY_ARN="${API_KEY_ARN:-arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/enterprise/dev/API_KEY}"
+
+          sed -i "s|\"app-task-def\"|\"enterprise-dev-task-def\"|g" taskdef.json
+          sed -i "s|/ecs/app-service|/ecs/enterprise-dev-app|g" taskdef.json
+          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|$TASK_EXEC_ROLE|g" taskdef.json
+          sed -i "s|<TASK_ROLE_ARN>|$TASK_ROLE|g" taskdef.json
+          sed -i "s|<API_KEY_PARAMETER_ARN>|$API_KEY_ARN|g" taskdef.json
           sed -i "s|<IMAGE1_NAME>|$REGISTRY/$ECR_REPOSITORY:dev-$SHA|g" taskdef.json
           sed -i "s|us-east-1|$AWS_REGION|g" taskdef.json
           sed -i "s|production|development|g" taskdef.json
@@ -212,15 +221,16 @@ jobs:
         uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
         with:
           task-definition: taskdef.json
-          service: ${{ vars.DEV_ECS_SERVICE_NAME }}
-          cluster: ${{ vars.DEV_ECS_CLUSTER_NAME }}
+          service: ${{ vars.DEV_ECS_SERVICE_NAME || 'enterprise-dev-service' }}
+          cluster: ${{ vars.DEV_ECS_CLUSTER_NAME || 'enterprise-dev-cluster' }}
           wait-for-service-stability: true
 
       - name: Dev ALB Smoke Test
         run: |
+          DEV_URL="${{ vars.ALB_DNS_NAME != '' && format('http://{0}:8081/health', vars.ALB_DNS_NAME) || 'https://dev.prakriti.website/health' }}"
           for i in {1..10}; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://${{ vars.ALB_DNS_NAME }}:8081/health" || true)
-            echo "Dev health status: $STATUS"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$DEV_URL" || true)
+            echo "Dev health status ($DEV_URL): $STATUS"
             if [ "$STATUS" = "200" ]; then
               echo "Dev smoke test passed!"
               exit 0
@@ -267,10 +277,19 @@ jobs:
         run: |
           REGISTRY="${{ needs.build-push-and-deploy-dev.outputs.registry }}"
           SHA="${{ needs.build-push-and-deploy-dev.outputs.short_sha }}"
-          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}|g" taskdef.json
-          sed -i "s|<TASK_ROLE_ARN>|${{ secrets.ECS_TASK_ROLE_ARN }}|g" taskdef.json
-          sed -i "s|<DB_PASSWORD_PARAMETER_ARN>|${{ secrets.DB_PASSWORD_PARAMETER_ARN }}|g" taskdef.json
-          sed -i "s|<API_KEY_PARAMETER_ARN>|${{ secrets.API_KEY_PARAMETER_ARN }}|g" taskdef.json
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          TASK_EXEC_ROLE="${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}"
+          TASK_EXEC_ROLE="${TASK_EXEC_ROLE:-arn:aws:iam::${AWS_ACCOUNT_ID}:role/enterprise-prod-ecs-task-exec-role}"
+          TASK_ROLE="${{ secrets.ECS_TASK_ROLE_ARN }}"
+          TASK_ROLE="${TASK_ROLE:-arn:aws:iam::${AWS_ACCOUNT_ID}:role/enterprise-prod-ecs-task-role}"
+          API_KEY_ARN="${{ secrets.API_KEY_PARAMETER_ARN }}"
+          API_KEY_ARN="${API_KEY_ARN:-arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/enterprise/prod/API_KEY}"
+
+          sed -i "s|\"app-task-def\"|\"enterprise-prod-task-def\"|g" taskdef.json
+          sed -i "s|/ecs/app-service|/ecs/enterprise-prod-app|g" taskdef.json
+          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|$TASK_EXEC_ROLE|g" taskdef.json
+          sed -i "s|<TASK_ROLE_ARN>|$TASK_ROLE|g" taskdef.json
+          sed -i "s|<API_KEY_PARAMETER_ARN>|$API_KEY_ARN|g" taskdef.json
           sed -i "s|<IMAGE1_NAME>|$REGISTRY/$ECR_REPOSITORY:prod-$SHA|g" taskdef.json
           sed -i "s|us-east-1|$AWS_REGION|g" taskdef.json
 
@@ -278,18 +297,19 @@ jobs:
         uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
         with:
           task-definition: taskdef.json
-          service: ${{ vars.PROD_ECS_SERVICE_NAME }}
-          cluster: ${{ vars.PROD_ECS_CLUSTER_NAME }}
+          service: ${{ vars.PROD_ECS_SERVICE_NAME || 'enterprise-prod-service' }}
+          cluster: ${{ vars.PROD_ECS_CLUSTER_NAME || 'enterprise-prod-cluster' }}
           codedeploy-appspec: appspec.yaml
-          codedeploy-application: ${{ vars.PROD_CODEDEPLOY_APP_NAME }}
-          codedeploy-deployment-group: ${{ vars.PROD_CODEDEPLOY_DEPLOYMENT_GROUP_NAME }}
+          codedeploy-application: ${{ vars.PROD_CODEDEPLOY_APP_NAME || 'enterprise-prod-ecs-app' }}
+          codedeploy-deployment-group: ${{ vars.PROD_CODEDEPLOY_DEPLOYMENT_GROUP_NAME || 'enterprise-prod-ecs-dg' }}
           wait-for-service-stability: true
 
       - name: Prod ALB Smoke Test
         run: |
+          PROD_URL="${{ vars.ALB_DNS_NAME != '' && format('http://{0}:80/health', vars.ALB_DNS_NAME) || 'https://prakriti.website/health' }}"
           for i in {1..10}; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://${{ vars.ALB_DNS_NAME }}:80/health" || true)
-            echo "Prod health status: $STATUS"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$PROD_URL" || true)
+            echo "Prod health status ($PROD_URL): $STATUS"
             if [ "$STATUS" = "200" ]; then
               echo "Prod smoke test passed!"
               exit 0

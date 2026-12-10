@@ -32,10 +32,6 @@
       ],
       "secrets": [
         {
-          "name": "DB_PASSWORD",
-          "valueFrom": "<DB_PASSWORD_PARAMETER_ARN>"
-        },
-        {
           "name": "API_KEY",
           "valueFrom": "<API_KEY_PARAMETER_ARN>"
         }
