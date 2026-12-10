@@ -85,13 +85,6 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         with:
           args: >
-            -Dsonar.projectKey=enterprise-ci-cd-golang-app
-            -Dsonar.projectName="Enterprise Go App"
-            -Dsonar.sources=app
-            -Dsonar.tests=app
-            -Dsonar.test.inclusions=**/*_test.go
-            -Dsonar.coverage.exclusions=app/main.go,**/*_test.go
-            -Dsonar.go.coverage.reportPaths=app/coverage.out
             -Dsonar.go.tests.reportPaths=app/report.json
 
       - name: SonarQube Quality Gate Check
