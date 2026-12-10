@@ -1,0 +1,307 @@
+name: Trunk-Based CI/CD (GitHub Actions + AWS CodeDeploy)
+
+on:
+  push:
+    branches:
+      - 'main'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+permissions:
+  id-token: write # Required for AWS OIDC authentication
+  contents: read
+  security-events: write
+  actions: read
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: enterprise-ecs-ci-cd-repo
+  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+  SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Validation, Security, Linting, Unit Tests & SonarQube Gate
+  # ---------------------------------------------------------------------------
+  validate-and-test:
+    name: Validate, Security & Test Gates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go with Dependency Caching
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: app/go.mod
+
+      - name: Gitleaks Secret Credential Scan
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+      - name: Trivy Filesystem Secret Scan
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: 'fs'
+          security-checks: 'secret'
+          exit-code: '1'
+
+      - name: Gosec G101 Hardcoded Credentials Check
+        run: |
+          curl -sfL https://raw.githubusercontent.com/securego/gosec/master/install.sh | sh -s -- -b $(go env GOPATH)/bin
+          $(go env GOPATH)/bin/gosec -include=G101 ./app/...
+
+      - name: Lint Go Code (golangci-lint)
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+          cd app && $(go env GOPATH)/bin/golangci-lint run ./... && cd ..
+
+      - name: Run Unit Tests & Generate Coverage Report (>= 80%)
+        run: |
+          cd app
+          go test -v -race -coverprofile=coverage.out -covermode=atomic app.go app_test.go -json > report.json
+          COVERAGE=$(go tool cover -func=coverage.out | grep "total:" | awk '{print $3}' | tr -d '%')
+          echo "Total Code Coverage: ${COVERAGE}%"
+          REQUIRED=80.0
+          if (( $(echo "$COVERAGE < $REQUIRED" | bc -l) )); then
+            echo "::error::Quality Gate Failed: Code coverage (${COVERAGE}%) is below ${REQUIRED}%!"
+            exit 1
+          fi
+          cd ..
+
+      - name: SonarQube SAST & Quality Analysis Scan
+        if: env.SONAR_TOKEN != ''
+        uses: sonarsource/sonarqube-scan-action@689fb39b34b9aa95ebc5f8f119343ddd51542402 # v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=enterprise-ci-cd-golang-app
+            -Dsonar.projectName="Enterprise Go App"
+            -Dsonar.sources=app
+            -Dsonar.tests=app
+            -Dsonar.test.inclusions=**/*_test.go
+            -Dsonar.coverage.exclusions=app/main.go,**/*_test.go
+            -Dsonar.go.coverage.reportPaths=app/coverage.out
+            -Dsonar.go.tests.reportPaths=app/report.json
+
+      - name: SonarQube Quality Gate Check
+        if: env.SONAR_TOKEN != ''
+        uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1
+        timeout-minutes: 5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      - name: Dependency Vulnerability Analysis (govulncheck SCA)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          cd app && $(go env GOPATH)/bin/govulncheck ./... && cd ..
+
+      - name: SAST & Config Vulnerability Scan (Trivy)
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: 'fs'
+          security-checks: 'vuln,config'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '0'
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@61cd654b0ac758aa1152c5dc14394473d3a4dce9 # v3
+        with:
+          languages: go
+          queries: security-extended,security-and-quality
+
+      - name: Build Go App for CodeQL
+        run: |
+          cd app && go build ./... && cd ..
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@61cd654b0ac758aa1152c5dc14394473d3a4dce9 # v3
+        with:
+          category: "/language:go"
+          output: /tmp/codeql-results
+
+      - name: CodeQL Quality Gate
+        run: |
+          SARIF_FILE=$(find /tmp/codeql-results -name "*.sarif" | head -n 1)
+          if [ -z "$SARIF_FILE" ]; then
+            echo "::error::CodeQL SARIF output not found."
+            exit 1
+          fi
+          TOTAL=$(jq '[.runs[].results[]] | length' "$SARIF_FILE")
+          ERRORS=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$SARIF_FILE")
+          WARNINGS=$(jq '[.runs[].results[] | select(.level == "warning")] | length' "$SARIF_FILE")
+          echo "CodeQL Findings Summary: total=${TOTAL}, error=${ERRORS}, warning=${WARNINGS}"
+          if [ "$ERRORS" -gt 0 ] || [ "$WARNINGS" -gt 0 ]; then
+            jq -r '.runs[].results[] | "[\(.level // "note")] \(.ruleId): \(.message.text) (\(.locations[0].physicalLocation.artifactLocation.uri // "unknown"):\(.locations[0].physicalLocation.region.startLine // 0))"' "$SARIF_FILE"
+            echo "::error::CodeQL Quality Gate Failed: found ${ERRORS} error(s) and ${WARNINGS} warning(s)!"
+            exit 1
+          fi
+          echo "CodeQL Quality Gate Passed (0 error/warning alerts)."
+
+  # ---------------------------------------------------------------------------
+  # Build, Push Dev Image to ECR & Deploy Dev ECS (Rolling Update)
+  # ---------------------------------------------------------------------------
+  build-push-and-deploy-dev:
+    name: Build, Push ECR & Deploy Dev ECS (Rolling)
+    needs: validate-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    outputs:
+      short_sha: ${{ steps.vars.outputs.short_sha }}
+      registry: ${{ steps.login-ecr.outputs.registry }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx (Layer Caching)
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+
+      - name: Set Short Commit Hash
+        id: vars
+        run: echo "short_sha=$(echo ${{ github.sha }} | cut -c 1-7)" >> $GITHUB_OUTPUT
+
+      - name: Build & Push Dev Image to ECR (dev-<sha> & dev-latest)
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: app
+          file: app/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:dev-${{ steps.vars.outputs.short_sha }}
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:dev-latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan Built Container Image with Trivy
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          image-ref: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:dev-${{ steps.vars.outputs.short_sha }}
+          severity: 'HIGH,CRITICAL'
+          exit-code: '0'
+
+      - name: Prepare Dev Task Definition
+        run: |
+          REGISTRY="${{ steps.login-ecr.outputs.registry }}"
+          SHA="${{ steps.vars.outputs.short_sha }}"
+          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}|g" taskdef.json
+          sed -i "s|<TASK_ROLE_ARN>|${{ secrets.ECS_TASK_ROLE_ARN }}|g" taskdef.json
+          sed -i "s|<DB_PASSWORD_PARAMETER_ARN>|${{ secrets.DB_PASSWORD_PARAMETER_ARN }}|g" taskdef.json
+          sed -i "s|<API_KEY_PARAMETER_ARN>|${{ secrets.API_KEY_PARAMETER_ARN }}|g" taskdef.json
+          sed -i "s|<IMAGE1_NAME>|$REGISTRY/$ECR_REPOSITORY:dev-$SHA|g" taskdef.json
+          sed -i "s|us-east-1|$AWS_REGION|g" taskdef.json
+          sed -i "s|production|development|g" taskdef.json
+
+      - name: Deploy to Dev ECS (Rolling Update)
+        uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
+        with:
+          task-definition: taskdef.json
+          service: ${{ vars.DEV_ECS_SERVICE_NAME }}
+          cluster: ${{ vars.DEV_ECS_CLUSTER_NAME }}
+          wait-for-service-stability: true
+
+      - name: Dev ALB Smoke Test
+        run: |
+          for i in {1..10}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://${{ vars.ALB_DNS_NAME }}:8081/health" || true)
+            echo "Dev health status: $STATUS"
+            if [ "$STATUS" = "200" ]; then
+              echo "Dev smoke test passed!"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::Dev smoke test failed!"
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # Manual Approval -> Pull Dev Image, Push Prod Tag & Blue/Green Prod ECS
+  # ---------------------------------------------------------------------------
+  deploy-prod:
+    name: Push Prod ECR & Deploy Prod ECS (Blue/Green)
+    needs: build-push-and-deploy-dev
+    runs-on: ubuntu-latest
+    environment: production # Configure Required Reviewers in GitHub Environment settings
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+
+      - name: Pull Dev Image, Re-Tag for Prod & Push to ECR
+        run: |
+          REGISTRY="${{ needs.build-push-and-deploy-dev.outputs.registry }}"
+          SHA="${{ needs.build-push-and-deploy-dev.outputs.short_sha }}"
+          docker pull "$REGISTRY/$ECR_REPOSITORY:dev-$SHA"
+          docker tag "$REGISTRY/$ECR_REPOSITORY:dev-$SHA" "$REGISTRY/$ECR_REPOSITORY:prod-$SHA"
+          docker tag "$REGISTRY/$ECR_REPOSITORY:dev-$SHA" "$REGISTRY/$ECR_REPOSITORY:prod-latest"
+          docker push "$REGISTRY/$ECR_REPOSITORY:prod-$SHA"
+          docker push "$REGISTRY/$ECR_REPOSITORY:prod-latest"
+
+      - name: Prepare Prod Task Definition
+        run: |
+          REGISTRY="${{ needs.build-push-and-deploy-dev.outputs.registry }}"
+          SHA="${{ needs.build-push-and-deploy-dev.outputs.short_sha }}"
+          sed -i "s|<TASK_EXECUTION_ROLE_ARN>|${{ secrets.ECS_TASK_EXECUTION_ROLE_ARN }}|g" taskdef.json
+          sed -i "s|<TASK_ROLE_ARN>|${{ secrets.ECS_TASK_ROLE_ARN }}|g" taskdef.json
+          sed -i "s|<DB_PASSWORD_PARAMETER_ARN>|${{ secrets.DB_PASSWORD_PARAMETER_ARN }}|g" taskdef.json
+          sed -i "s|<API_KEY_PARAMETER_ARN>|${{ secrets.API_KEY_PARAMETER_ARN }}|g" taskdef.json
+          sed -i "s|<IMAGE1_NAME>|$REGISTRY/$ECR_REPOSITORY:prod-$SHA|g" taskdef.json
+          sed -i "s|us-east-1|$AWS_REGION|g" taskdef.json
+
+      - name: Deploy to Prod ECS via AWS CodeDeploy (Blue/Green)
+        uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
+        with:
+          task-definition: taskdef.json
+          service: ${{ vars.PROD_ECS_SERVICE_NAME }}
+          cluster: ${{ vars.PROD_ECS_CLUSTER_NAME }}
+          codedeploy-appspec: appspec.yaml
+          codedeploy-application: ${{ vars.PROD_CODEDEPLOY_APP_NAME }}
+          codedeploy-deployment-group: ${{ vars.PROD_CODEDEPLOY_DEPLOYMENT_GROUP_NAME }}
+          wait-for-service-stability: true
+
+      - name: Prod ALB Smoke Test
+        run: |
+          for i in {1..10}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://${{ vars.ALB_DNS_NAME }}:80/health" || true)
+            echo "Prod health status: $STATUS"
+            if [ "$STATUS" = "200" ]; then
+              echo "Prod smoke test passed!"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::Prod smoke test failed!"
+          exit 1
