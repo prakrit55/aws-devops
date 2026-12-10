@@ -39,7 +39,7 @@ variable "create_oidc_provider" {
 variable "deployment_config_name" {
   description = "CodeDeploy Blue/Green deployment strategy (used when environment is prod/main)"
   type        = string
-  default     = "CodeDeployDefault.ECSLinear10PercentEvery5Minutes"
+  default     = "CodeDeployDefault.ECSLinear10PercentEvery3Minutes"
 }
 
 # -----------------------------------------------------------------------------

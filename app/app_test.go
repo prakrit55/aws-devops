@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -33,10 +34,69 @@ func TestHealthHandler(t *testing.T) {
 	}
 }
 
-func TestRootHandler(t *testing.T) {
+func TestRootHandlerHTML(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
 	router := SetupRouter()
 
 	req, err := http.NewRequest(http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatalf("Could not create request: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("Expected status code %d, got %d", http.StatusOK, rec.Code)
+	}
+
+	contentType := rec.Header().Get("Content-Type")
+	if !strings.Contains(contentType, "text/html") {
+		t.Errorf("Expected text/html Content-Type, got %s", contentType)
+	}
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "Enterprise Go CI/CD Pipeline") {
+		t.Errorf("Expected dashboard heading in HTML body")
+	}
+	if !strings.Contains(body, "development") {
+		t.Errorf("Expected environment 'development' in HTML body")
+	}
+}
+
+func TestRootHandlerJSON(t *testing.T) {
+	router := SetupRouter()
+
+	req, err := http.NewRequest(http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatalf("Could not create request: %v", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("Expected status code %d, got %d", http.StatusOK, rec.Code)
+	}
+
+	var res Response
+	if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+
+	if res.Status != "healthy" {
+		t.Errorf("Expected status 'healthy', got '%s'", res.Status)
+	}
+	if res.Version == "" {
+		t.Errorf("Expected non-empty version")
+	}
+}
+
+func TestAPIInfoHandler(t *testing.T) {
+	router := SetupRouter()
+
+	req, err := http.NewRequest(http.MethodGet, "/api/info", nil)
 	if err != nil {
 		t.Fatalf("Could not create request: %v", err)
 	}
@@ -55,10 +115,6 @@ func TestRootHandler(t *testing.T) {
 
 	if res.Status != "healthy" {
 		t.Errorf("Expected status 'healthy', got '%s'", res.Status)
-	}
-
-	if res.Version == "" {
-		t.Errorf("Expected non-empty version")
 	}
 }
 
