@@ -11,6 +11,8 @@ on:
 permissions:
   id-token: write # Required for AWS OIDC authentication
   contents: read
+  security-events: write
+  actions: read
 
 env:
   AWS_REGION: us-east-1
@@ -112,6 +114,40 @@ jobs:
           security-checks: 'vuln,config'
           severity: 'HIGH,CRITICAL'
           exit-code: '0'
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@61cd654b0ac758aa1152c5dc14394473d3a4dce9 # v3
+        with:
+          languages: go
+          queries: security-extended,security-and-quality
+
+      - name: Build Go App for CodeQL
+        run: |
+          cd app && go build ./... && cd ..
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@61cd654b0ac758aa1152c5dc14394473d3a4dce9 # v3
+        with:
+          category: "/language:go"
+          output: /tmp/codeql-results
+
+      - name: CodeQL Quality Gate
+        run: |
+          SARIF_FILE=$(find /tmp/codeql-results -name "*.sarif" | head -n 1)
+          if [ -z "$SARIF_FILE" ]; then
+            echo "::error::CodeQL SARIF output not found."
+            exit 1
+          fi
+          TOTAL=$(jq '[.runs[].results[]] | length' "$SARIF_FILE")
+          ERRORS=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$SARIF_FILE")
+          WARNINGS=$(jq '[.runs[].results[] | select(.level == "warning")] | length' "$SARIF_FILE")
+          echo "CodeQL Findings Summary: total=${TOTAL}, error=${ERRORS}, warning=${WARNINGS}"
+          if [ "$ERRORS" -gt 0 ] || [ "$WARNINGS" -gt 0 ]; then
+            jq -r '.runs[].results[] | "[\(.level // "note")] \(.ruleId): \(.message.text) (\(.locations[0].physicalLocation.artifactLocation.uri // "unknown"):\(.locations[0].physicalLocation.region.startLine // 0))"' "$SARIF_FILE"
+            echo "::error::CodeQL Quality Gate Failed: found ${ERRORS} error(s) and ${WARNINGS} warning(s)!"
+            exit 1
+          fi
+          echo "CodeQL Quality Gate Passed (0 error/warning alerts)."
 
   # ---------------------------------------------------------------------------
   # Build, Push Dev Image to ECR & Deploy Dev ECS (Rolling Update)
