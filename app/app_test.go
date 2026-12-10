@@ -83,14 +83,15 @@ func TestGetEnv(t *testing.T) {
 	val := "custom_value"
 
 	// Fallback test
-	os.Unsetenv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("failed to unset env: %v", err)
+	}
 	if got := getEnv(key, "default_val"); got != "default_val" {
 		t.Errorf("Expected default_val, got %s", got)
 	}
 
 	// Existing env test
-	os.Setenv(key, val)
-	defer os.Unsetenv(key)
+	t.Setenv(key, val)
 	if got := getEnv(key, "default_val"); got != val {
 		t.Errorf("Expected %s, got %s", val, got)
 	}
