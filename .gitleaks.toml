@@ -1,0 +1,59 @@
+# Gitleaks Configuration for Enterprise Secret & Hardcoded Credential Detection
+title = "Enterprise Secret & Hardcoded Credential Scanning Policy"
+
+[extend]
+useDefault = true
+
+# =============================================================================
+# Custom Rules: Explicit Hardcoded Credentials & Passwords
+# =============================================================================
+
+[[rules]]
+id = "hardcoded-password"
+description = "Detected generic hardcoded password assignment in source code or config"
+regex = '''(?i)(password|passwd|pwd|user_password|db_password|admin_password)\s*(=|:|:=)\s*["']([^"'\s]{6,})["']'''
+secretGroup = 3
+entropy = 2.5
+
+[[rules]]
+id = "hardcoded-api-key-token"
+description = "Detected hardcoded API key, token, or secret variable"
+regex = '''(?i)(api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key)\s*(=|:|:=)\s*["']([a-zA-Z0-9_\-\.]{8,})["']'''
+secretGroup = 3
+entropy = 2.8
+
+[[rules]]
+id = "hardcoded-database-uri"
+description = "Detected hardcoded database connection URI with embedded credentials"
+regex = '''(?i)(postgres|postgresql|mysql|mongodb|redis|mssql|oracle)://[a-zA-Z0-9_\-\.]+:[^@\s"']+@[a-zA-Z0-9_\-\.]+'''
+secretGroup = 0
+
+[[rules]]
+id = "hardcoded-bearer-token"
+description = "Detected hardcoded Authorization Bearer token header"
+regex = '''(?i)bearer\s+[a-zA-Z0-9_\-\.]{20,}'''
+secretGroup = 0
+
+[[rules]]
+id = "hardcoded-basic-auth"
+description = "Detected hardcoded Basic Authentication header or URL"
+regex = '''(?i)basic\s+[a-zA-Z0-9+/=]{16,}'''
+secretGroup = 0
+
+# =============================================================================
+# Allowlists for known benign placeholders
+# =============================================================================
+[allowlist]
+description = "Allowlists for documentation, examples, and task templates"
+paths = [
+  '''^\.gitleaks\.toml$''',
+  '''^terraform/terraform\.tfvars\.example$''',
+  '''^taskdef\.json$''',
+  '''^README\.md$'''
+]
+regexes = [
+  '''arn:aws:codestar-connections:.*:connection/.*''',
+  '''<TASK_EXECUTION_ROLE_ARN>''',
+  '''<TASK_ROLE_ARN>''',
+  '''admin123_placeholder'''
+]

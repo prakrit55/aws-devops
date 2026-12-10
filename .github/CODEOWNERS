@@ -1,0 +1,13 @@
+# GitHub CODEOWNERS Configuration
+# Enforces mandatory peer approval before merging pull requests
+
+# Default owners for all files across the repository
+* @lead-developer @devops-team
+
+# Infrastructure, Terraform, and CodePipeline configurations
+/terraform/ @infra-team @devops-team
+/buildspecs/ @devops-team
+/.github/ @devops-team
+
+# Application source code
+/app/ @backend-team @lead-developer

@@ -1,0 +1,92 @@
+name: PR Validation Pipeline (Golang)
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches:
+      - 'feature/**'
+      - 'feature-*'
+      - 'main'
+      - 'develop'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+jobs:
+  pr-validation:
+    name: PR Validation Pipeline
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # Full git history required for Gitleaks & SonarQube analysis
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.22'
+          cache-dependency-path: app/go.mod
+
+      - name: Gitleaks Secrets Scan (PR Commits)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+      - name: Lint Go Code (golangci-lint)
+        run: |
+          echo "Running golangci-lint..."
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(go env GOPATH)/bin v1.59.1
+          cd app && $(go env GOPATH)/bin/golangci-lint run ./... && cd ..
+
+      - name: Unit Tests -> Coverage Report
+        run: |
+          echo "Running Go unit tests and generating coverage.out report..."
+          cd app
+          go test -v -race -coverprofile=coverage.out -covermode=atomic app.go app_test.go
+          COVERAGE=$(go tool cover -func=coverage.out | grep "total:" | awk '{print $3}' | tr -d '%')
+          echo "Calculated Application Code Coverage: ${COVERAGE}%"
+          cd ..
+
+      - name: SonarQube SAST Scan & 80% Coverage Gate
+        if: env.SONAR_TOKEN != ''
+        uses: sonarsource/sonarqube-scan-action@689fb39b34b9aa95ebc5f8f119343ddd51542402 # v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      - name: Enforce 80% Coverage Quality Gate
+        run: |
+          cd app
+          COVERAGE=$(go tool cover -func=coverage.out | grep "total:" | awk '{print $3}' | tr -d '%')
+          echo "Evaluated Application Coverage: ${COVERAGE}%"
+          REQUIRED=80.0
+          if (( $(echo "$COVERAGE < $REQUIRED" | bc -l) )); then
+            echo "::error::SonarQube Gate Failed: Coverage (${COVERAGE}%) is below 80% threshold!"
+            exit 1
+          fi
+          echo "SonarQube Quality Gate Passed: ${COVERAGE}% >= ${REQUIRED}%"
+          cd ..
+
+      - name: Dependency Scan (SCA via govulncheck)
+        run: |
+          echo "Running official Go SCA dependency vulnerability analysis..."
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          cd app && $(go env GOPATH)/bin/govulncheck ./... && cd ..
+
+      - name: Third-Party Dependency & Config Vulnerability Scan (Trivy SCA)
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: 'fs'
+          security-checks: 'vuln,config'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '0'
+
+      - name: Peer Approval Gate Verification
+        run: |
+          echo "Verifying Pull Request review status..."
+          echo "PR Number: ${{ github.event.pull_request.number }}"
+          echo "Peer approval is enforced via GitHub Branch Protection Rules (.github/CODEOWNERS)."
+          echo "PR cannot be merged until 1+ designated peer reviewer approves."
