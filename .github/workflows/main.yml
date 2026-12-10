@@ -302,19 +302,24 @@ jobs:
           codedeploy-appspec: appspec.yaml
           codedeploy-application: ${{ vars.PROD_CODEDEPLOY_APP_NAME || 'enterprise-prod-ecs-app' }}
           codedeploy-deployment-group: ${{ vars.PROD_CODEDEPLOY_DEPLOYMENT_GROUP_NAME || 'enterprise-prod-ecs-dg' }}
-          wait-for-service-stability: true
+          wait-for-service-stability: false
 
-      - name: Prod ALB Smoke Test
+      - name: Prod Green Test Listener Smoke Test (:8080)
         run: |
-          PROD_URL="${{ vars.ALB_DNS_NAME != '' && format('http://{0}:80/health', vars.ALB_DNS_NAME) || 'https://prakriti.website/health' }}"
-          for i in {1..10}; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$PROD_URL" || true)
-            echo "Prod health status ($PROD_URL): $STATUS"
+          PROD_ALB_DNS="${{ vars.ALB_DNS_NAME }}"
+          if [ -z "$PROD_ALB_DNS" ]; then
+            PROD_ALB_DNS=$(aws elbv2 describe-load-balancers --names enterprise-prod-alb --query "LoadBalancers[0].DNSName" --output text)
+          fi
+          GREEN_TEST_URL="http://${PROD_ALB_DNS}:8080/health"
+          echo "Testing Green task set on: http://${PROD_ALB_DNS}:8080"
+          for i in {1..15}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$GREEN_TEST_URL" || true)
+            echo "Green test listener status ($GREEN_TEST_URL): $STATUS"
             if [ "$STATUS" = "200" ]; then
-              echo "Prod smoke test passed!"
+              echo "Green task set is healthy! Test http://${PROD_ALB_DNS}:8080 and click 'Reroute traffic' in AWS CodeDeploy to shift https://prakriti.website."
               exit 0
             fi
             sleep 6
           done
-          echo "::error::Prod smoke test failed!"
+          echo "::error::Green test listener smoke test failed!"
           exit 1

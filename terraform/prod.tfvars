@@ -3,9 +3,9 @@ project_name           = "enterprise"
 environment            = "prod"
 github_repository      = "your-github-org/your-repo-name"
 container_port         = 8080
-deployment_config_name = "CodeDeployDefault.ECSLinear10PercentEvery5Minutes"
-ecr_repository_name    = "enterprise-repo" # Manually created ECR repository
-create_oidc_provider   = false             # Reuses the GitHub OIDC provider created in dev
+deployment_config_name = "CodeDeployDefault.ECSAllAtOnce" # Fast Blue/Green cutover (or ECSCanary10Percent5Minutes / ECSLinear10PercentEvery1Minutes)
+ecr_repository_name    = "enterprise-repo"                # Manually created ECR repository
+create_oidc_provider   = false                            # Reuses the GitHub OIDC provider created in dev
 
 # Existing VPC & IGW
 vpc_id              = "vpc-048ba1bc4b6c6e43c"
