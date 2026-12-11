@@ -67,31 +67,33 @@ module "networking" {
 module "ecs" {
   source = "./modules/ecs"
 
-  project_name                 = var.project_name
-  environment                  = var.environment
-  aws_region                   = var.aws_region
-  container_port               = var.container_port
-  deployment_config_name       = var.deployment_config_name
-  vpc_id                       = module.networking.vpc_id
-  public_subnet_ids            = module.networking.public_subnet_ids
-  alb_arn                      = module.networking.alb_arn
-  alb_arn_suffix               = module.networking.alb_arn_suffix
-  ecs_tasks_sg_id              = module.networking.ecs_tasks_sg_id
-  ecs_task_execution_role_arn  = module.security.ecs_task_execution_role_arn
-  ecs_task_execution_role_name = module.security.ecs_task_execution_role_name
-  ecs_task_role_arn            = module.security.ecs_task_role_arn
-  codedeploy_role_arn          = module.security.codedeploy_role_arn
-  desired_count                = var.desired_count
-  network_mode                 = var.network_mode
-  requires_compatibilities     = var.requires_compatibilities
-  task_cpu                     = var.task_cpu
-  task_memory                  = var.task_memory
-  alb_port                     = var.alb_port
-  alb_test_port                = var.alb_test_port
-  container_environment        = var.container_environment
-  db_password_parameter_arn    = module.security.db_password_parameter_arn
-  api_key_parameter_arn        = module.security.api_key_parameter_arn
-  acm_certificate_arn          = var.enable_dns ? module.dns[0].acm_certificate_arn : ""
+  project_name                  = var.project_name
+  environment                   = var.environment
+  aws_region                    = var.aws_region
+  container_port                = var.container_port
+  deployment_config_name        = var.deployment_config_name
+  vpc_id                        = module.networking.vpc_id
+  public_subnet_ids             = module.networking.public_subnet_ids
+  alb_arn                       = module.networking.alb_arn
+  alb_arn_suffix                = module.networking.alb_arn_suffix
+  ecs_tasks_sg_id               = module.networking.ecs_tasks_sg_id
+  ecs_task_execution_role_arn   = module.security.ecs_task_execution_role_arn
+  ecs_task_execution_role_name  = module.security.ecs_task_execution_role_name
+  ecs_task_role_arn             = module.security.ecs_task_role_arn
+  codedeploy_role_arn           = module.security.codedeploy_role_arn
+  desired_count                 = var.desired_count
+  network_mode                  = var.network_mode
+  requires_compatibilities      = var.requires_compatibilities
+  task_cpu                      = var.task_cpu
+  task_memory                   = var.task_memory
+  alb_port                      = var.alb_port
+  alb_test_port                 = var.alb_test_port
+  container_environment         = var.container_environment
+  db_password_parameter_arn     = module.security.db_password_parameter_arn
+  api_key_parameter_arn         = module.security.api_key_parameter_arn
+  acm_certificate_arn           = var.enable_dns ? module.dns[0].acm_certificate_arn : ""
+  blue_termination_action       = var.blue_termination_action
+  blue_termination_wait_minutes = var.blue_termination_wait_minutes
 }
 
 # -----------------------------------------------------------------------------

@@ -62,6 +62,9 @@ func TestRootHandlerHTML(t *testing.T) {
 	if !strings.Contains(body, "development") {
 		t.Errorf("Expected environment 'development' in HTML body")
 	}
+	if !strings.Contains(body, "Release v2.0") {
+		t.Errorf("Expected 'Release v2.0' in HTML body")
+	}
 }
 
 func TestRootHandlerJSON(t *testing.T) {
@@ -90,6 +93,9 @@ func TestRootHandlerJSON(t *testing.T) {
 	}
 	if res.Version == "" {
 		t.Errorf("Expected non-empty version")
+	}
+	if res.GoRuntime == "" {
+		t.Errorf("Expected non-empty goRuntime")
 	}
 }
 

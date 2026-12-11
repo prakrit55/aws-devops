@@ -271,8 +271,8 @@ resource "aws_codedeploy_deployment_group" "ecs_dg" {
     }
 
     terminate_blue_instances_on_deployment_success {
-      action                           = "TERMINATE"
-      termination_wait_time_in_minutes = 1
+      action                           = var.blue_termination_action
+      termination_wait_time_in_minutes = var.blue_termination_action == "TERMINATE" ? var.blue_termination_wait_minutes : null
     }
   }
 

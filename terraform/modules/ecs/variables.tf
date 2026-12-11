@@ -93,6 +93,18 @@ variable "acm_certificate_arn" {
   default     = ""
 }
 
+variable "blue_termination_action" {
+  description = "CodeDeploy action for original (Blue) task set after cutover (TERMINATE or KEEP_ALIVE)"
+  type        = string
+  default     = "TERMINATE"
+}
+
+variable "blue_termination_wait_minutes" {
+  description = "Minutes to wait before terminating original (Blue) task set when action is TERMINATE (0-2880)"
+  type        = number
+  default     = 1440
+}
+
 variable "container_environment" {
   description = "ENVIRONMENT env var injected into container (development or production)"
   type        = string
