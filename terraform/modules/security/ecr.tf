@@ -3,7 +3,6 @@ data "aws_ecr_repository" "existing" {
 }
 
 locals {
-  ecr_repository_name = data.aws_ecr_repository.existing.name
-  ecr_repository_url  = data.aws_ecr_repository.existing.repository_url
-  ecr_repository_arn  = data.aws_ecr_repository.existing.arn
+  ecr_repository_url = data.aws_ecr_repository.existing.repository_url
+  ecr_repository_arn = data.aws_ecr_repository.existing.arn
 }

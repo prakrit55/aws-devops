@@ -188,13 +188,9 @@ jobs:
           gh pr comment "$PR_NUMBER" --edit-last --body-file /tmp/pr-report.md || gh pr comment "$PR_NUMBER" --body-file /tmp/pr-report.md
 
   terraform-checks:
-    name: Terraform Checks (${{ matrix.env }})
+    name: Terraform Checks (prod)
     runs-on: ubuntu-latest
-    environment: ${{ matrix.env }}
-    strategy:
-      fail-fast: false
-      matrix:
-        env: [dev, prod]
+    environment: prod
 
     steps:
       - name: Checkout Code
@@ -226,7 +222,7 @@ jobs:
         id: tflint
         run: |
           set -o pipefail
-          tflint --chdir=terraform --recursive --format=compact 2>&1 | tee /tmp/tflint.log
+          tflint --chdir=terraform --config="$GITHUB_WORKSPACE/terraform/.tflint.hcl" --recursive --format=compact 2>&1 | tee /tmp/tflint.log
 
       - name: Trivy Terraform IaC Misconfiguration Scan
         id: tf_trivy
@@ -249,15 +245,15 @@ jobs:
           aws-region: us-east-1
           audience: sts.amazonaws.com
 
-      - name: Terraform Plan (${{ matrix.env }})
+      - name: Terraform Plan (prod)
         id: tf_plan
         if: env.AWS_ROLE_TO_ASSUME != ''
         env:
           AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
         run: |
           set -o pipefail
-          terraform -chdir=terraform init -reconfigure -backend-config="key=${{ matrix.env }}/terraform.tfstate" -no-color 2>&1 | tee /tmp/tf-plan.log
-          terraform -chdir=terraform plan -var-file="${{ matrix.env }}.tfvars" -no-color 2>&1 | tee -a /tmp/tf-plan.log
+          terraform -chdir=terraform init -reconfigure -backend-config="key=prod/terraform.tfstate" -no-color 2>&1 | tee /tmp/tf-plan.log
+          terraform -chdir=terraform plan -var-file="prod.tfvars" -no-color 2>&1 | tee -a /tmp/tf-plan.log
 
       - name: Report Terraform Checks on PR
         if: always()
@@ -269,9 +265,9 @@ jobs:
         run: |
           {
             if [ "$JOB_STATUS" = "success" ]; then
-              echo "## Terraform Checks Passed (${{ matrix.env }})"
+              echo "## Terraform Checks Passed (prod)"
             else
-              echo "## Terraform Checks Failed (${{ matrix.env }}: ${JOB_STATUS})"
+              echo "## Terraform Checks Failed (prod: ${JOB_STATUS})"
             fi
             echo ""
             echo "| Check | Outcome |"
@@ -280,12 +276,12 @@ jobs:
             echo "| Terraform Tests | ${{ steps.tf_test.outcome }} |"
             echo "| TFLint | ${{ steps.tflint.outcome }} |"
             echo "| Trivy IaC Scan | ${{ steps.tf_trivy.outcome }} |"
-            echo "| Terraform Plan (${{ matrix.env }}) | ${{ steps.tf_plan.outcome }} |"
+            echo "| Terraform Plan (prod) | ${{ steps.tf_plan.outcome }} |"
             echo ""
             for log in /tmp/tf-test.log /tmp/tflint.log /tmp/tf-trivy.log /tmp/tf-plan.log; do
               if [ -s "$log" ]; then
                 name=$(basename "$log" .log)
-                echo "<details><summary>${name} (${{ matrix.env }}) output</summary>"
+                echo "<details><summary>${name} (prod) output</summary>"
                 echo ""
                 echo '```text'
                 tail -n 60 "$log"
