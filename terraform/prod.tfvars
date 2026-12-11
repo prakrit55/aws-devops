@@ -1,11 +1,13 @@
-aws_region             = "us-east-1"
-project_name           = "enterprise"
-environment            = "prod"
-github_repository      = "your-github-org/your-repo-name"
-container_port         = 8080
-deployment_config_name = "CodeDeployDefault.ECSAllAtOnce" # Fast Blue/Green cutover (or ECSCanary10Percent5Minutes / ECSLinear10PercentEvery1Minutes)
-ecr_repository_name    = "enterprise-repo"                # Manually created ECR repository
-create_oidc_provider   = false                            # Reuses the GitHub OIDC provider created in dev
+aws_region                    = "us-east-1"
+project_name                  = "enterprise"
+environment                   = "prod"
+github_repository             = "your-github-org/your-repo-name"
+container_port                = 8080
+deployment_config_name        = "CodeDeployDefault.ECSAllAtOnce" # Fast Blue/Green cutover (or ECSCanary10Percent5Minutes / ECSLinear10PercentEvery1Minutes)
+blue_termination_action       = "TERMINATE"                      # Or "KEEP_ALIVE" to never auto-delete Blue
+blue_termination_wait_minutes = 1440                             # Wait 24h (click "Terminate original task set" in CodeDeploy whenever ready)
+ecr_repository_name           = "enterprise-repo"                # Manually created ECR repository
+create_oidc_provider          = false                            # Reuses the GitHub OIDC provider created in dev
 
 # Existing VPC & IGW
 vpc_id              = "vpc-048ba1bc4b6c6e43c"

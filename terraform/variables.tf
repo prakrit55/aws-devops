@@ -42,6 +42,18 @@ variable "deployment_config_name" {
   default     = "CodeDeployDefault.ECSLinear10PercentEvery3Minutes"
 }
 
+variable "blue_termination_action" {
+  description = "CodeDeploy action for original Blue task set after cutover (TERMINATE or KEEP_ALIVE)"
+  type        = string
+  default     = "TERMINATE"
+}
+
+variable "blue_termination_wait_minutes" {
+  description = "Minutes to wait before terminating original Blue task set (0-2880; click 'Terminate original task set' in CodeDeploy anytime)"
+  type        = number
+  default     = 1440
+}
+
 # -----------------------------------------------------------------------------
 # Existing VPC & Internet Gateway Inputs
 # -----------------------------------------------------------------------------

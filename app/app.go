@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -16,6 +17,7 @@ type Response struct {
 	Version     string `json:"version"`
 	Environment string `json:"environment"`
 	Hostname    string `json:"hostname"`
+	GoRuntime   string `json:"goRuntime"`
 }
 
 type HealthResponse struct {
@@ -28,6 +30,7 @@ type dashboardData struct {
 	Version     string
 	Environment string
 	Hostname    string
+	GoRuntime   string
 	IsProd      bool
 }
 
@@ -208,6 +211,10 @@ const dashboardHTML = `<!DOCTYPE html>
         <div class="metric-label">Container Task</div>
         <div class="metric-value">{{.Hostname}}</div>
       </div>
+      <div class="metric">
+        <div class="metric-label">Go Runtime</div>
+        <div class="metric-value">{{.GoRuntime}}</div>
+      </div>
     </section>
     <div class="actions">
       <button class="btn btn-primary" type="button" onclick="checkHealth()">Ping /health</button>
@@ -247,10 +254,11 @@ func buildAppResponse() Response {
 	}
 	return Response{
 		Status:      "healthy",
-		Message:     "Welcome to the ECS Enterprise Go CI/CD Pipeline!",
-		Version:     getEnv("APP_VERSION", "1.0.0"),
+		Message:     "Welcome to Release v2.0 — ECS Blue/Green & Rolling Deployment!",
+		Version:     getEnv("APP_VERSION", "2.0.0"),
 		Environment: getEnv("ENVIRONMENT", "production"),
 		Hostname:    hostname,
+		GoRuntime:   runtime.Version(),
 	}
 }
 
@@ -280,6 +288,7 @@ func RootHandler(w http.ResponseWriter, r *http.Request) {
 		Version:     res.Version,
 		Environment: res.Environment,
 		Hostname:    res.Hostname,
+		GoRuntime:   res.GoRuntime,
 		IsProd:      strings.EqualFold(res.Environment, "production"),
 	}
 
