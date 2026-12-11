@@ -33,3 +33,6 @@ enable_dns      = true
 domain_name     = "prakriti.website"
 route53_zone_id = "Z03224501HRYWV0VD0DNE"
 subdomain       = "dev"
+
+# terraform init -reconfigure -backend-config="key=dev/terraform.tfstate"
+# terraform destroy -var-file="dev.tfvars"

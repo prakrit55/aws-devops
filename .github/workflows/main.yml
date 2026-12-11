@@ -1,4 +1,4 @@
-name: Trunk-Based CI/CD (GitHub Actions + AWS CodeDeploy)
+name: Deploy Pipeline
 
 on:
   push:
@@ -17,12 +17,10 @@ permissions:
 env:
   AWS_REGION: us-east-1
   ECR_REPOSITORY: enterprise-repo
-  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-  SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Validation, Security, Linting, Unit Tests & SonarQube Gate
+  # Validation, Security, Linting, Unit Tests & CodeQL Quality Gate
   # ---------------------------------------------------------------------------
   validate-and-test:
     name: Validate, Security & Test Gates
@@ -37,7 +35,7 @@ jobs:
       - name: Set up Go with Dependency Caching
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26'
+          go-version: '1.26.12'
           cache: true
           cache-dependency-path: app/go.mod
 
@@ -67,7 +65,7 @@ jobs:
       - name: Run Unit Tests & Generate Coverage Report (>= 80%)
         run: |
           cd app
-          go test -v -race -coverprofile=coverage.out -covermode=atomic app.go app_test.go -json > report.json
+          go test -v -race -coverprofile=coverage.out -covermode=atomic app.go app_test.go
           COVERAGE=$(go tool cover -func=coverage.out | grep "total:" | awk '{print $3}' | tr -d '%')
           echo "Total Code Coverage: ${COVERAGE}%"
           REQUIRED=80.0
@@ -76,24 +74,6 @@ jobs:
             exit 1
           fi
           cd ..
-
-      - name: SonarQube SAST & Quality Analysis Scan
-        if: env.SONAR_TOKEN != ''
-        uses: sonarsource/sonarqube-scan-action@689fb39b34b9aa95ebc5f8f119343ddd51542402 # v4
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        with:
-          args: >
-            -Dsonar.go.tests.reportPaths=app/report.json
-
-      - name: SonarQube Quality Gate Check
-        if: env.SONAR_TOKEN != ''
-        uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1
-        timeout-minutes: 5
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
       - name: Dependency Vulnerability Analysis (govulncheck SCA)
         run: |
@@ -143,11 +123,42 @@ jobs:
           echo "CodeQL Quality Gate Passed (0 error/warning alerts)."
 
   # ---------------------------------------------------------------------------
+  # Terraform Apply (Dev)
+  # ---------------------------------------------------------------------------
+  terraform-apply-dev:
+    name: Terraform Apply (Dev)
+    needs: validate-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
+
+      - name: Terraform Init & Apply (Dev)
+        run: |
+          terraform -chdir=terraform init -reconfigure -backend-config="key=dev/terraform.tfstate" -no-color
+          terraform -chdir=terraform apply -var-file="dev.tfvars" -auto-approve -no-color
+
+  # ---------------------------------------------------------------------------
   # Build, Push Dev Image to ECR & Deploy Dev ECS (Rolling Update)
   # ---------------------------------------------------------------------------
   build-push-and-deploy-dev:
     name: Build, Push ECR & Deploy Dev ECS (Rolling)
-    needs: validate-and-test
+    needs: [validate-and-test, terraform-apply-dev]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: dev
@@ -241,11 +252,38 @@ jobs:
           exit 1
 
   # ---------------------------------------------------------------------------
-  # Manual Approval -> Pull Dev Image, Push Prod Tag & Blue/Green Prod ECS
+  # Manual Approval -> Terraform Apply (Prod) -> Re-Tag & Blue/Green Prod ECS
   # ---------------------------------------------------------------------------
+  terraform-apply-prod:
+    name: Terraform Apply (Prod)
+    needs: build-push-and-deploy-dev
+    runs-on: ubuntu-latest
+    environment: production # Configure Required Reviewers in GitHub Environment settings
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
+
+      - name: Terraform Init & Apply (Prod)
+        run: |
+          terraform -chdir=terraform init -reconfigure -backend-config="key=prod/terraform.tfstate" -no-color
+          terraform -chdir=terraform apply -var-file="prod.tfvars" -auto-approve -no-color
+
   deploy-prod:
     name: Push Prod ECR & Deploy Prod ECS (Blue/Green)
-    needs: build-push-and-deploy-dev
+    needs: [build-push-and-deploy-dev, terraform-apply-prod]
     runs-on: ubuntu-latest
     environment: production # Configure Required Reviewers in GitHub Environment settings
 
@@ -260,18 +298,29 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           audience: sts.amazonaws.com
 
-      - name: Log in to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
-
-      - name: Pull Dev Image, Re-Tag for Prod & Push to ECR
+      - name: Re-Tag Dev Image for Prod in ECR (No Pull)
         run: |
-          REGISTRY="${{ needs.build-push-and-deploy-dev.outputs.registry }}"
           SHA="${{ needs.build-push-and-deploy-dev.outputs.short_sha }}"
-          docker pull "$REGISTRY/$ECR_REPOSITORY:dev-$SHA"
-          docker tag "$REGISTRY/$ECR_REPOSITORY:dev-$SHA" "$REGISTRY/$ECR_REPOSITORY:prod-$SHA"
-          docker tag "$REGISTRY/$ECR_REPOSITORY:dev-$SHA" "$REGISTRY/$ECR_REPOSITORY:prod-latest"
-          docker push "$REGISTRY/$ECR_REPOSITORY:prod-$SHA"
-          docker push "$REGISTRY/$ECR_REPOSITORY:prod-latest"
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=dev-$SHA" \
+            --accepted-media-types \
+              "application/vnd.oci.image.index.v1+json" \
+              "application/vnd.docker.distribution.manifest.list.v2+json" \
+              "application/vnd.docker.distribution.manifest.v2+json" \
+              "application/vnd.oci.image.manifest.v1+json" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+            echo "::error::Could not find dev-$SHA manifest in ECR."
+            exit 1
+          fi
+          for TAG in "prod-$SHA" "prod-latest"; do
+            OUT=$(aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag "$TAG" --image-manifest "$MANIFEST" 2>&1) || {
+              echo "$OUT" | grep -q "ImageAlreadyExistsException" || { echo "$OUT"; exit 1; }
+            }
+          done
+          echo "Re-tagged dev-$SHA as prod-$SHA and prod-latest in ECR."
 
       - name: Prepare Prod Task Definition
         run: |

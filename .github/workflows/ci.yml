@@ -1,4 +1,4 @@
-name: PR Validation Pipeline (Golang)
+name: PR Validation
 
 on:
   pull_request:
@@ -10,6 +10,7 @@ on:
       - 'docs/**'
 
 permissions:
+  id-token: write
   contents: read
   pull-requests: write
   security-events: write
@@ -24,12 +25,12 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0 # Full git history required for Gitleaks & SonarQube analysis
+          fetch-depth: 0 # Full git history required for Gitleaks analysis
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26'
+          go-version: '1.26.12'
           cache-dependency-path: app/go.mod
 
       - name: Gitleaks Secrets Scan (PR Commits)
@@ -58,14 +59,6 @@ jobs:
           echo "Calculated Application Code Coverage: ${COVERAGE}%"
           cd ..
 
-      - name: SonarQube SAST Scan & 80% Coverage Gate
-        id: sonar
-        if: env.SONAR_TOKEN != ''
-        uses: sonarsource/sonarqube-scan-action@689fb39b34b9aa95ebc5f8f119343ddd51542402 # v4
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-
       - name: Enforce 80% Coverage Quality Gate
         id: coverage
         run: |
@@ -76,10 +69,10 @@ jobs:
           REQUIRED=80.0
           if (( $(echo "$COVERAGE < $REQUIRED" | bc -l) )); then
             echo "Coverage (${COVERAGE}%) is below ${REQUIRED}% threshold!" | tee /tmp/coverage.log
-            echo "::error::SonarQube Gate Failed: Coverage (${COVERAGE}%) is below 80% threshold!"
+            echo "::error::Coverage Quality Gate Failed: Coverage (${COVERAGE}%) is below 80% threshold!"
             exit 1
           fi
-          echo "SonarQube Quality Gate Passed: ${COVERAGE}% >= ${REQUIRED}%" | tee /tmp/coverage.log
+          echo "Coverage Quality Gate Passed: ${COVERAGE}% >= ${REQUIRED}%" | tee /tmp/coverage.log
           cd ..
 
       - name: Dependency Scan (SCA via govulncheck)
@@ -171,7 +164,6 @@ jobs:
             echo "| Gitleaks Secrets Scan | ${{ steps.gitleaks.outcome }} |"
             echo "| Lint (golangci-lint) | ${{ steps.lint.outcome }} |"
             echo "| Unit Tests | ${{ steps.test.outcome }} |"
-            echo "| SonarQube Scan | ${{ steps.sonar.outcome }} |"
             echo "| 80% Coverage Gate | ${{ steps.coverage.outcome }} |"
             echo "| Dependency Scan (govulncheck) | ${{ steps.govulncheck.outcome }} |"
             echo "| Trivy SCA | ${{ steps.trivy.outcome }} |"
@@ -194,3 +186,111 @@ jobs:
           } > /tmp/pr-report.md
           cat /tmp/pr-report.md >> "$GITHUB_STEP_SUMMARY"
           gh pr comment "$PR_NUMBER" --edit-last --body-file /tmp/pr-report.md || gh pr comment "$PR_NUMBER" --body-file /tmp/pr-report.md
+
+  terraform-checks:
+    name: Terraform Checks (prod)
+    runs-on: ubuntu-latest
+    environment: prod
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform Format & Validate
+        id: tf_validate
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform fmt -check -recursive 2>&1 | tee /tmp/tf-fmt.log
+          terraform -chdir=terraform init -backend=false -no-color 2>&1 | tee /tmp/tf-init.log
+          terraform -chdir=terraform validate -no-color 2>&1 | tee -a /tmp/tf-validate.log
+
+      - name: Terraform Native Tests (Mocked Plan)
+        id: tf_test
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform test -no-color 2>&1 | tee /tmp/tf-test.log
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6e87008f9dd1fe3e34e66aca6c97b4a69f72a7f4 # v4
+
+      - name: Run TFLint
+        id: tflint
+        run: |
+          set -o pipefail
+          tflint --chdir=terraform --config="$GITHUB_WORKSPACE/terraform/.tflint.hcl" --recursive --format=compact 2>&1 | tee /tmp/tflint.log
+
+      - name: Trivy Terraform IaC Misconfiguration Scan
+        id: tf_trivy
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: 'config'
+          scan-ref: 'terraform'
+          severity: 'HIGH,CRITICAL'
+          format: 'table'
+          output: '/tmp/tf-trivy.log'
+          exit-code: '0'
+
+      - name: Configure AWS Credentials via OIDC
+        if: env.AWS_ROLE_TO_ASSUME != ''
+        env:
+          AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: us-east-1
+          audience: sts.amazonaws.com
+
+      - name: Terraform Plan (prod)
+        id: tf_plan
+        if: env.AWS_ROLE_TO_ASSUME != ''
+        env:
+          AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform init -reconfigure -backend-config="key=prod/terraform.tfstate" -no-color 2>&1 | tee /tmp/tf-plan.log
+          terraform -chdir=terraform plan -var-file="prod.tfvars" -no-color 2>&1 | tee -a /tmp/tf-plan.log
+
+      - name: Report Terraform Checks on PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            if [ "$JOB_STATUS" = "success" ]; then
+              echo "## Terraform Checks Passed (prod)"
+            else
+              echo "## Terraform Checks Failed (prod: ${JOB_STATUS})"
+            fi
+            echo ""
+            echo "| Check | Outcome |"
+            echo "| :--- | :--- |"
+            echo "| Format & Validate | ${{ steps.tf_validate.outcome }} |"
+            echo "| Terraform Tests | ${{ steps.tf_test.outcome }} |"
+            echo "| TFLint | ${{ steps.tflint.outcome }} |"
+            echo "| Trivy IaC Scan | ${{ steps.tf_trivy.outcome }} |"
+            echo "| Terraform Plan (prod) | ${{ steps.tf_plan.outcome }} |"
+            echo ""
+            for log in /tmp/tf-test.log /tmp/tflint.log /tmp/tf-trivy.log /tmp/tf-plan.log; do
+              if [ -s "$log" ]; then
+                name=$(basename "$log" .log)
+                echo "<details><summary>${name} (prod) output</summary>"
+                echo ""
+                echo '```text'
+                tail -n 60 "$log"
+                echo '```'
+                echo "</details>"
+                echo ""
+              fi
+            done
+            echo "[View full workflow run](${RUN_URL})"
+          } > /tmp/tf-pr-report.md
+          cat /tmp/tf-pr-report.md >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR_NUMBER" --body-file /tmp/tf-pr-report.md
