@@ -1,213 +1,142 @@
-# Enterprise AWS CI/CD Pipeline with CodePipeline, ECS Fargate & Terraform
+# AWS ECS Fargate DevSecOps Pipeline (GitHub Actions + Terraform + CodeDeploy)
 
-A production-ready DevSecOps pipeline implemented with **AWS CodePipeline**, **AWS CodeBuild**, **AWS CodeDeploy**, **Amazon ECS (Fargate)**, and **Terraform**, integrating directly with **GitHub**.
+A trunk-based DevSecOps pipeline for a Go microservice deployed to **Amazon ECS (Fargate)** using **GitHub Actions** (OIDC), **Amazon ECR**, **AWS CodeDeploy (Blue/Green)**, **Route 53 + ACM**, **AWS SSM Parameter Store**, and modular **Terraform** with remote **S3 state**.
 
 ---
 
-## 🏗️ Architecture Overview
+## Architecture Overview
 
 ```mermaid
 flowchart LR
-    subgraph GitHub
-        Commit["Git Push (main)"]
+    subgraph PR["Pull Request -> main (ci.yml)"]
+        PRChecks["Go Checks: Gitleaks, golangci-lint,\nTests >= 80%, govulncheck, Trivy, CodeQL"]
+        TFChecks["Terraform Checks (prod): fmt, validate,\nterraform test, tflint, Trivy IaC, plan"]
     end
 
-    subgraph AWS CodePipeline
-        Source["1. Source\n(CodeStar GitHub)"]
-        Security["2. Security & SAST\n(CodeBuild + Trivy)"]
-        Build["3. Build & Test\n(Pytest + Docker + ECR)"]
-        Gate["4. Manual Approval\n(Production Gate)"]
-        Deploy["5. ECS Blue/Green\n(CodeDeploy)"]
-        Verify["6. Smoke Test\n(CodeBuild ALB Probe)"]
+    subgraph Main["Merge to main (main.yml)"]
+        Gates["Security, Quality &\nCodeQL Quality Gate"]
+        TFDev["Terraform Apply\n(dev)"]
+        DevDeploy["Build & Push ECR (dev-<sha>)\nDeploy Dev ECS (Rolling)\nhttps://dev.prakriti.website"]
+        Approval["GitHub Environment\nManual Approval (production)"]
+        TFProd["Terraform Apply\n(prod)"]
+        ProdDeploy["ECR Re-Tag (prod-<sha>, No Pull)\nCodeDeploy Blue/Green (:8080 Test)\nReroute -> https://prakriti.website"]
     end
 
-    subgraph Amazon ECS
-        ALB["Application Load Balancer\n(:80 Prod / :8080 Test)"]
-        Fargate["ECS Fargate Tasks"]
-        CW["CloudWatch 5xx Alarm\n(Auto-Rollback)"]
-    end
-
-    Commit --> Source --> Security --> Build --> Gate --> Deploy --> Verify
-    Deploy --> Fargate
-    ALB --> Fargate
-    CW -.->|Trigger Rollback| Deploy
+    PRChecks --> Main
+    TFChecks --> Main
+    Gates --> TFDev --> DevDeploy --> Approval --> TFProd --> ProdDeploy
 ```
 
-### Key Security & Reliability Features:
-1. **DevSecOps Shift-Left**: Automated secret detection and vulnerability scanning (`trivy fs`) before building.
-2. **Container Security**: Post-build image scan and automated SBOM generation.
-3. **Artifact Integrity**: S3 bucket encrypted with AWS KMS customer-managed key (CMK) and versioning enabled.
-4. **Zero-Downtime Blue/Green**: AWS CodeDeploy smoothly shifts traffic (Canary / Linear 10% every 5 minutes) via dual ALB listeners (Prod on port 80, Test on port 8080).
-5. **Automated Rollback**: If CloudWatch detects $\ge 5$ 5XX errors on the target group during traffic shifting, CodeDeploy immediately halts and reverts traffic back to the blue targets.
+### AWS Infrastructure Diagram
+
+![AWS Infrastructure Architecture](docs/aws-architecture.png)
+
+### Key Features
+- **Trunk-Based Branch Protection**: Direct pushes to `main` are blocked; PRs require passing CI checks (`PR Validation Pipeline`) and peer approval via `.github/CODEOWNERS`.
+- **Shift-Left Security & Quality**: Gitleaks, Trivy FS/IaC scans, Gosec (`G101`), `golangci-lint`, `govulncheck`, **CodeQL (`security-extended,security-and-quality`) + CodeQL Quality Gate**, and a **≥ 80% Go unit test coverage gate**.
+- **Zero-Secret AWS Auth**: GitHub Actions authenticates to AWS using **OIDC** (`aws-actions/configure-aws-credentials`) — no long-lived AWS access keys.
+- **No-Pull Prod Image Promotion**: Prod re-tags the verified `dev-<sha>` image manifest directly inside ECR (`aws ecr batch-get-image` + `put-image`) without pulling or pushing Docker layers.
+- **Rolling Dev & True Blue/Green Prod**:
+  - **Dev (`dev.prakriti.website`)**: ECS Rolling updates with circuit breaker auto-rollback.
+  - **Prod (`prakriti.website`)**: CodeDeploy Blue/Green (`CodeDeployDefault.ECSAllAtOnce`) pauses on test listener `:8080` (`STOP_DEPLOYMENT`) for verification before manual **Reroute traffic**, keeps Blue alive for `blue_termination_wait_minutes` (default `1440` min / 24h) until you click **Terminate original task set**, and auto-rolls back on `>= 5` ALB `5XX` errors in 1 minute.
+- **Automated Drift Detection**: Daily scheduled (`06:00 UTC`) and manual `terraform plan -detailed-exitcode` checks across `dev` and `prod` that open a GitHub Issue if infrastructure drift is detected.
 
 ---
 
-## 📁 Repository Layout
+## Repository Layout
 
-```
+```text
 .
 ├── .github/
+│   ├── CODEOWNERS                          # Designated PR reviewers
+│   ├── pull_request_template.md
 │   └── workflows/
-│       ├── pr-checks.yml           # GitHub Actions: Pre-merge PR diff checks & SonarQube gate
-│       └── feature-to-dev-ci.yml   # GitHub Actions: Feature-to-Dev PR validation (SonarQube SAST, >=80% coverage)
+│       ├── ci.yml                          # PR checks: Go security/tests/CodeQL + Prod Terraform checks & PR comments
+│       ├── main.yml                        # Merge to main: Gates -> TF Apply & Deploy Dev -> Approval -> TF Apply & Blue/Green Prod
+│       └── terraform-drift.yml             # Scheduled/manual Dev & Prod drift detection
 ├── app/
-│   ├── app.go                      # Core Go application logic
-│   ├── app_test.go                 # Go unit tests (94.7% statement coverage)
-│   ├── main.go                     # Golang HTTP REST bootstrap entrypoint
-│   ├── go.mod                      # Go module definition
-│   └── Dockerfile                  # Multi-stage, minimal distroless/alpine Go container
-├── buildspecs/
-│   ├── buildspec-pr.yml            # Pre-merge CI: PR diff secret, lint, and test validation
-│   ├── buildspec-security.yml      # Pre-build SAST, secret detection, and config audit
-│   ├── buildspec-build.yml         # CI Build (Dev): Secrets, SCA/SAST, >=80% coverage, Docker build & ECR push
-│   ├── buildspec-retag-prod.yml    # Prod Promotion (Main): Pulls dev image, re-tags prod-<sha>/latest, pushes to ECR
-│   └── buildspec-smoketest.yml     # Post-deploy: Dynamic ALB healthcheck verification
+│   ├── app.go                              # Go HTTP server (HTML dashboard on /, JSON on /api/info, /health)
+│   ├── app_test.go                         # Unit tests
+│   ├── main.go                             # Entrypoint (:8080)
+│   ├── go.mod                              # Go 1.26.12
+│   └── Dockerfile                          # Multi-stage Alpine build (non-root user)
+├── docs/
+│   └── aws-architecture.png                # AWS infrastructure architecture diagram
 ├── terraform/
-│   ├── main.tf                     # Provider and backend configuration
-│   ├── variables.tf                # Input variables
-│   ├── outputs.tf                  # Exported URLs and resource identifiers
-│   ├── kms_s3.tf                   # KMS encryption key & S3 artifact bucket
-│   ├── iam.tf                      # Least-privilege IAM roles (Pipeline, Build, Deploy, ECS)
-│   ├── ecr.tf                      # ECR Docker registry with lifecycle rules
-│   ├── vpc_alb_ecs.tf              # Dual-AZ VPC, ALB (Blue/Green Listeners), ECS Fargate
-│   ├── codebuild.tf                # CodeBuild security, build, and smoke test projects
-│   ├── codebuild_pr.tf             # CodeBuild project & GitHub webhook for PR pre-merge checks
-│   ├── codedeploy.tf               # CodeDeploy application and Blue/Green deployment group
-│   ├── codepipeline.tf             # Multi-stage AWS CodePipeline definition (feature/production)
-│   ├── codepipeline_dev.tf         # Full Dev AWS CodePipeline, Dev ECS service, ALB listeners & CodeDeploy Blue/Green
-│   └── terraform.tfvars.example    # Sample configuration parameters
-├── appspec.yaml                    # CodeDeploy ECS AppSpec template
-├── taskdef.json                    # ECS Task Definition template
+│   ├── main.tf                             # S3 backend & module wiring
+│   ├── variables.tf                        # Root input variables
+│   ├── outputs.tf                          # Exported URLs, ARNs, and ECS/CodeDeploy names
+│   ├── dev.tfvars                          # Dev workspace config (Rolling, dev.prakriti.website)
+│   ├── prod.tfvars                         # Prod workspace config (Blue/Green, prakriti.website)
+│   ├── .tflint.hcl                         # TFLint configuration
+│   ├── tests/
+│   │   └── environments.tftest.hcl         # Offline mocked Terraform native tests
+│   └── modules/
+│       ├── dns/                            # Route 53 Alias + wildcard ACM (*.prakriti.website + prakriti.website)
+│       ├── ecs/                            # ECS cluster, task definition, ALB listeners, service & CodeDeploy
+│       ├── networking/                     # Public subnets, route table, ALB & security groups in existing VPC
+│       ├── security/                       # Existing ECR lookup, IAM roles & SSM Parameter Store secrets
+│       └── sonarqube/                      # Optional SonarQube EC2 module (commented out in main.tf)
+├── appspec.yaml                            # CodeDeploy ECS AppSpec template
+├── taskdef.json                            # ECS Fargate Task Definition template
+├── .gitleaks.toml                          # Gitleaks rules
 └── README.md
 ```
 
 ---
 
-## 🚀 Step-by-Step Deployment Guide
+## Prerequisites & One-Time Setup
 
-### Prerequisites
-1. **AWS CLI v2** configured with administrative permissions.
-2. **Terraform** ($\ge$ v1.5.0).
-3. **GitHub Account** containing your repository.
-
----
-
-### Step 1: Create AWS CodeStar Connection to GitHub
-
-AWS CodePipeline uses AWS CodeStar Connections to securely connect to GitHub via OAuth:
-
-1. In the **AWS Management Console**, navigate to **Developer Tools $\rightarrow$ Settings $\rightarrow$ Connections**.
-2. Click **Create connection**, select **GitHub**, and assign a connection name (e.g. `github-pipeline-conn`).
-3. Click **Connect to GitHub** and authorize the AWS Connector for GitHub app.
-4. Copy the generated **Connection ARN** (e.g. `arn:aws:codestar-connections:us-east-1:123456789012:connection/...`).
+1. **AWS Resources (Pre-existing / Manual)**:
+   - **VPC & IGW**: `vpc-048ba1bc4b6c6e43c` (`10.0.0.0/16`) and `igw-0fa5d87c44372663f`
+   - **Route 53 Public Hosted Zone**: `prakriti.website` (`Z03224501HRYWV0VD0DNE`)
+   - **ECR Repository**: `enterprise-repo`
+   - **Terraform S3 State Bucket**: `enterprise-terraform-state-271643857832` (`us-east-1`, versioning + encryption enabled)
+   - **AWS IAM OIDC Provider**: `https://token.actions.githubusercontent.com` (audience `sts.amazonaws.com`)
+   - **IAM Role**: `github-actions-ecs-deploy-role` with trust policy for `prakrit55/aws-devops` (`dev`, `prod`, `production`, `main`) and permissions for S3 state, Terraform resources, ECR, ECS, and CodeDeploy.
+2. **GitHub Configuration**:
+   - **Repository Secret**: `AWS_ROLE_TO_ASSUME` = `arn:aws:iam::271643857832:role/github-actions-ecs-deploy-role`
+   - **Environments**: `dev`, `prod` (for CI checks), and `production` (with **Required reviewers** enabled for Prod deployment approval).
+   - **Branch Protection (`main`)**: Require PR, `1` approving review, dismiss stale reviews, and require status check `PR Validation Pipeline`.
 
 ---
 
-### Step 2: Configure Terraform Variables
+## Local Terraform Usage
 
-Navigate into the `terraform/` directory:
+Initialize per environment using its S3 state key:
 
-```bash
+```powershell
 cd terraform
-cp terraform.tfvars.example terraform.tfvars
+
+# Dev
+terraform init -reconfigure -backend-config="key=dev/terraform.tfstate"
+terraform plan -var-file="dev.tfvars"
+terraform apply -var-file="dev.tfvars"
+
+# Prod
+terraform init -reconfigure -backend-config="key=prod/terraform.tfstate"
+terraform plan -var-file="prod.tfvars"
+terraform apply -var-file="prod.tfvars"
+
+# Offline Terraform tests & formatting
+terraform fmt -recursive -check
+terraform test
 ```
 
-Edit `terraform.tfvars` with your specifics:
+Update runtime secret values in SSM Parameter Store after provisioning:
 
-```hcl
-aws_region              = "us-east-1"
-project_name            = "enterprise-ecs-ci-cd"
-environment             = "production"
-github_repository       = "your-username/your-repo-name"
-github_branch           = "main"
-codestar_connection_arn = "arn:aws:codestar-connections:us-east-1:123456789012:connection/YOUR-CONNECTION-ID"
-container_port          = 8080
-deployment_config_name  = "CodeDeployDefault.ECSLinear10PercentEvery5Minutes"
-```
-
----
-
-### Step 3: Initialize and Apply Infrastructure
-
-```bash
-# Initialize Terraform
-terraform init
-
-# Review execution plan
-terraform plan
-
-# Provision AWS resources
-terraform apply -auto-approve
-```
-
-Once provisioning completes, note the outputs:
-- **`codepipeline_name`**: Name of the pipeline in AWS.
-- **`alb_production_dns`**: Live URL on port 80.
-- **`alb_test_dns`**: Pre-release preview URL on port 8080.
-- **`ecr_repository_url`**: ECR image repository.
-
----
-
-### Step 4: Push Repository to GitHub
-
-Ensure all files (`app/`, `buildspecs/`, `appspec.yaml`, `taskdef.json`, and `terraform/`) are committed and pushed to your configured GitHub repository and branch:
-
-```bash
-git init
-git add .
-git commit -m "feat: complete ECS CI/CD pipeline infrastructure and app"
-git branch -M main
-git remote add origin https://github.com/your-username/your-repo-name.git
-git push -u origin main
+```powershell
+aws ssm put-parameter --name "/enterprise/dev/API_KEY" --type "SecureString" --value "<dev-api-key>" --overwrite --region us-east-1
+aws ssm put-parameter --name "/enterprise/prod/API_KEY" --type "SecureString" --value "<prod-api-key>" --overwrite --region us-east-1
 ```
 
 ---
 
-### Step 5: Pull Request Validation Pipeline & Branch Protection
+## Prod Blue/Green Cutover & Rollback
 
-When a developer opens or updates a Pull Request targeting `feature/*` or `main`, the PR Validation Pipeline enforces the following 4 automated quality gates:
-
-1. **Lint + Unit Tests $\rightarrow$ Coverage Report**:
-   - `golangci-lint` executes code smell and formatting checks across all modified Go code.
-   - `go test -v -race -coverprofile=coverage.out -covermode=atomic` executes unit tests and generates the coverage report.
-2. **SonarQube Gate (SAST + 80% Coverage)**:
-   - Evaluates static code security (0 vulnerabilities / 0 security hotspots).
-   - Enforces a mandatory **$\ge 80\%$ test coverage quality gate** before allowing merges.
-3. **Gitleaks Secrets + Dependency Scan (SCA)**:
-   - **Gitleaks**: Deep git commit scan analyzing entropy and 150+ credential patterns with `--redact`.
-   - **SCA (Software Composition Analysis)**: `govulncheck` and `trivy` scan third-party dependencies for known CVEs.
-4. **Peer Approval Required to Merge**:
-   - Enforced via GitHub Branch Protection and `.github/CODEOWNERS`.
-   - Pull requests require $\ge 1$ approved peer review from designated code owners before the GitHub merge button unlocks.
-
----
-
-### Step 6: CodePipeline Trigger & Blue/Green Traffic Shifting
-
-1. **Automated Trigger on Push / Merge to `feature`**:
-   - Whenever code is pushed or a PR is merged into the `feature` branch, AWS CodeStar connection instantly triggers **AWS CodePipeline**.
-2. **Security & Quality Scan (Stage 2)**:
-   - CodeBuild runs Gitleaks, Gosec, and Trivy to verify code safety.
-3. **Build & Package with Caching (Stage 3)**:
-   - CodeBuild compiles the application and runs tests.
-   - **Acceleration Caching**: Utilizes `LOCAL_DOCKER_LAYER_CACHE` and package cache (`/root/go/pkg/mod/**/*`, `/root/.cache/go-build/**/*`).
-   - Builds the minimal Go container image, scans for vulnerabilities, and **pushes directly to Amazon ECR**.
-   - Emits `imageDetail.json` and ECS task definition artifacts.
-4. **Production Approval Gate (Stage 4)**:
-   - Pipeline pauses at the manual approval gate with change details and scan summaries.
-5. **ECS Blue/Green Zero-Downtime Deployment (Stage 5)**:
-   - CodeDeploy shifts traffic (10% every 5 minutes) via dual ALB listeners (Prod on port 80, Test on port 8080).
-   - If CloudWatch detects $\ge 5$ 5XX errors on the target group, traffic automatically rolls back to the Blue targets.
-6. **Post-Deployment Smoke Verification (Stage 6)**:
-   - Automated curl probe verifies that the live ALB endpoint returns HTTP 200.
-
----
-
-## 🧹 Teardown
-
-To destroy all provisioned AWS resources and avoid ongoing charges:
-
-```bash
-cd terraform
-terraform destroy -auto-approve
-```
+1. **Test Green**: After `deploy-prod` finishes, inspect the new Green task set on the test listener (`http://<prod-alb-dns>:8080`).
+2. **Cut Over Traffic**: In **AWS Console → CodeDeploy → Deployments**, click **Reroute traffic** to shift `100%` of `https://prakriti.website` to Green.
+3. **Terminate Old Blue Tasks**: Blue remains warm for `blue_termination_wait_minutes` (`1440` minutes by default); click **Terminate original task set** whenever you are ready to delete Blue.
+4. **Rollback**:
+   - **Before terminating Blue**: Click **Stop and roll back deployment** in CodeDeploy (or automatic rollback triggers if ALB `5XX` errors hit `>= 5` in 1 minute).
+   - **After terminating Blue**: Redeploy the previous task definition revision or `git revert` via PR to `main`.
